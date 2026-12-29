@@ -37,6 +37,7 @@ function harness(t) {
 }
 function hook(event = "pull_request", extra = {}) {
   const p = {
+    ref: "refs/heads/feature",
     repository: { id: 1, full_name: "fixture/public" },
     installation: { id: 2 },
     pull_request: { number: 1, state: "open" },
@@ -125,7 +126,7 @@ test("signed webhook automatically queues and completes receipt; duplicate is id
   const id = h.service.data.subscriptions["1:1"].latestReceiptId;
   a.equal(h.service.data.receipts[id].receipt.verdict, "VERIFIED");
   await h.service.webhook(...hook("push"));
-  a.equal(h.service.data.receipts[id].current.state, "STALE");
+  a.equal(h.service.data.receipts[id].current.state, "UNAVAILABLE");
   a.equal(h.service.data.receipts[id].receipt.verdict, "VERIFIED");
 });
 test("failed App refresh preserves history, bounded retries and no completed event", async (t) => {
@@ -244,7 +245,7 @@ test("optional App check delivery stales the previous check and ignores its own 
   await h.service.drain();
   a.equal(writes[1].o.method, "PATCH");
   a.equal(writes[1].o.body.conclusion, "neutral");
-  a.match(writes[1].o.body.output.title, /STALE/);
+  a.match(writes[1].o.body.output.title, /Evidence refresh pending/);
   const own = hook("check_run", { check_run: { app: { id: 42 } } });
   a.equal((await h.service.webhook(...own)).ignored, true);
   a.equal(h.service.data.queue.length, 0);
@@ -299,7 +300,7 @@ test("event during an active proof stales it and retains a subsequent refresh jo
   a.equal(h.service.data.queue.length, 1);
   await h.service.drain();
   const secondId = h.service.data.subscriptions["1:1"].latestReceiptId;
-  a.notEqual(firstId, secondId);
+  a.equal(firstId, secondId); // The full observation confirmed identical bindings.
   a.equal(h.service.data.receipts[secondId].current.state, "CURRENT");
 });
 test("refresh revalidates a saved merge-group hint instead of discarding its binding", async (t) => {
@@ -323,7 +324,7 @@ test("refresh revalidates a saved merge-group hint instead of discarding its bin
   a.deepEqual(after.current.changed, []);
 });
 
-test("failed stale-check update does not prevent core re-proof", async (t) => {
+test("failed stale-check update does not prevent complete re-observation", async (t) => {
   const h = harness(t);
   h.service.config.publishChecks = true;
   let id = 700;
@@ -341,8 +342,8 @@ test("failed stale-check update does not prevent core re-proof", async (t) => {
   const first = Object.values(h.service.data.receipts)[0];
   await h.service.webhook(...hook("push"));
   await h.service.drain();
-  a.equal(Object.keys(h.service.data.receipts).length, 2);
-  a.equal(first.current.state, "STALE");
+  a.equal(Object.keys(h.service.data.receipts).length, 1);
+  a.equal(first.current.state, "CURRENT");
   a.equal(first.receipt.verdict, "VERIFIED");
   a.equal(first.checkDelivery, "UNAVAILABLE");
   a.equal(h.service.data.queue.length, 0);

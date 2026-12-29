@@ -10,6 +10,7 @@ const {
 const { requirements } = require("./rules");
 const commitMeta = (c) => ({
   sha: c.sha,
+  tree: c.commit?.tree?.sha || c.tree?.sha || null,
   parents: (c.parents || []).map((p) => p.sha),
   date: c.commit?.committer?.date || null,
 });
@@ -120,6 +121,11 @@ async function identity(client, repo, pr) {
     `${root}/branches/${encodeURIComponent(p.base.ref)}`,
   );
   assert(sha(branch.commit?.sha) && typeof branch.protected === "boolean");
+  const merged = p.merged === true;
+  const mergeCommit = merged && !sha(p.merge_commit_sha)
+    ? await client.observe(() => require("./pull-commit").mergedCommit(client, {
+      repository: r.full_name, repositoryId: r.id, pr, headSha: p.head.sha, baseRef: p.base.ref,
+    })) : null;
   return {
     repository: r.full_name,
     repositoryId: r.id,
@@ -130,29 +136,29 @@ async function identity(client, repo, pr) {
     headRef: p.head.ref,
     headRepository: p.head.repo?.full_name || null,
     headRepositoryId: p.head.repo?.id || null,
+    defaultBranch: r.default_branch || null,
     baseRef: p.base.ref,
     baseSha: branch.commit.sha,
     branchProtected: branch.protected,
     prState: p.state,
-    merged: p.merged === true,
-    mergeCommitSha: p.merge_commit_sha,
+    merged,
+    mergeCommitSha: p.merge_commit_sha || mergeCommit?.value || null,
     authorId: p.user?.id,
     // Account identity only. Git header name/email are unvalidated client
     // strings and are never stored.
     author: account(p.user),
     mergedBy: account(p.merged_by),
-    githubMergeable: p.mergeable ?? "UNKNOWN",
-    githubMergeState: p.mergeable_state || "UNKNOWN",
   };
 }
 async function collectOnce(
   client,
   repo,
   pr,
-  { mergeGroup = null, historical = false } = {},
+  { mergeGroup = null, historical = false, previous = null, areas = null, executionPolicyReader = null } = {},
 ) {
   assert(repoName(repo) && Number.isSafeInteger(pr) && pr > 0, "INVALID_SCOPE");
-  const i = await identity(client, repo, pr),
+  const keep = (key) => previous && areas && !areas.includes(key);
+  const i = keep("identity") ? structuredClone(previous.identity) : await identity(client, repo, pr),
     root = `/repos/${repo}`;
   if (historical) {
     assert(i.merged && sha(i.mergeCommitSha), "UNSUPPORTED_HISTORICAL_SHAPE");
@@ -170,9 +176,12 @@ async function collectOnce(
     i.observedCurrentBaseSha = i.baseSha;
     i.baseSha = landed.parents[0];
   }
-  const rules = await collectRules(client, repo, i.baseRef, i.branchProtected);
+  const rules = keep("rules") ? previous.rules : await collectRules(client, repo, i.baseRef, i.branchProtected);
+  if (!keep("rules")) rules.executionProtections = executionPolicyReader
+    ? await executionPolicyReader({ repository: repo, repositoryId: i.repositoryId })
+    : await require("./rules").executionProtections(client, repo);
   const req = requirements(rules);
-  const git = await client.observe(async () => {
+  const git = keep("git") ? previous.git : await client.observe(async () => {
     const d = await client.get(
       `${root}/compare/${i.baseSha}...${i.headSha}?per_page=1`,
     );
@@ -189,11 +198,18 @@ async function collectOnce(
       );
       assert(
         x.files.every(
-          (f) => typeof f.filename === "string" && f.filename.length > 0,
+          (f) => typeof f.filename === "string" && f.filename.length > 0 &&
+            ((f.status !== "renamed" && f.previous_filename === undefined) ||
+              (typeof f.previous_filename === "string" && f.previous_filename.length > 0)),
         ),
       );
       return {
-        files: [...new Set(x.files.map((f) => f.filename))].sort(),
+        // A rename touches both endpoints. Keep them in the existing bound
+        // path set so exclusions and protected-boundary classification apply
+        // independently to each, without introducing unbound rename fields.
+        files: [...new Set(x.files.flatMap((f) =>
+          f.previous_filename ? [f.previous_filename, f.filename] : [f.filename],
+        ))].sort(),
         count: x.total_commits,
       };
     };
@@ -204,6 +220,8 @@ async function collectOnce(
     assert(hc.sha === i.headSha && bc.sha === i.baseSha);
     return {
       headSha: i.headSha,
+      headTree: hc.tree,
+      baseTree: bc.tree,
       baseSha: i.baseSha,
       mergeBase: m,
       candidateFiles: h.files,
@@ -216,7 +234,7 @@ async function collectOnce(
       },
     };
   });
-  let target = unavailable("CURRENT_COMBINED_STATE_UNAVAILABLE");
+  let target = keep("target") ? previous.target : unavailable("CURRENT_COMBINED_STATE_UNAVAILABLE");
   if (historical)
     target = available({
       kind: "LANDED_TWO_PARENT_MERGE",
@@ -224,7 +242,7 @@ async function collectOnce(
       headSha: i.headSha,
       baseSha: i.baseSha,
     });
-  if (i.prState === "open" && !i.merged) {
+  if (!keep("target") && i.prState === "open" && !i.merged) {
     // GitHub requires passing PR checks before it creates a merge group.
     // Without a group, prove only the ordinary PR target for queue admission.
     // A signed group event selects the separate queue commit for final checks.
@@ -233,7 +251,7 @@ async function collectOnce(
         assert(
           mergeGroup &&
             sha(mergeGroup.head_sha) &&
-            mergeGroup.base_sha === i.baseSha &&
+            sha(mergeGroup.base_sha) &&
             mergeGroup.base_ref === `refs/heads/${i.baseRef}`,
           "MERGE_GROUP_UNAVAILABLE",
         );
@@ -267,7 +285,7 @@ async function collectOnce(
             method: "POST",
             body: {
               query:
-                "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){databaseId pullRequest(number:$pr){headRefOid mergeQueueEntry{id state baseCommit{oid} headCommit{oid}}}}}",
+                "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){databaseId pullRequest(number:$pr){headRefOid mergeQueueEntry{id state position baseCommit{oid} headCommit{oid} mergeQueue{entries(first:100){nodes{position state pullRequest{number headRefOid} headCommit{oid} baseCommit{oid}} pageInfo{hasNextPage}}}}}}}",
               variables: { owner, name, pr },
             },
           });
@@ -279,11 +297,16 @@ async function collectOnce(
               repository?.databaseId === i.repositoryId &&
               p?.headRefOid === i.headSha &&
               q?.headCommit?.oid === mergeGroup.head_sha &&
-              q?.baseCommit?.oid === i.baseSha &&
+              q?.baseCommit?.oid === mergeGroup.base_sha &&
               ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(q.state),
             "CURRENT_QUEUE_SELECTION_UNAVAILABLE",
           );
+          let order=null,orderReason=null;
+          try { order=require("./queue-order").prefix(repository,i,mergeGroup); }
+          catch(e) { orderReason=e.code||"QUEUE_MEMBERSHIP_ORDER_UNAVAILABLE"; }
+          assert(q.baseCommit.oid===i.baseSha || order?.providerOrderConfirmed,"CURRENT_QUEUE_SELECTION_UNAVAILABLE");
           return {
+            order,orderReason,
             id: q.id,
             state: q.state,
             headSha: q.headCommit.oid,
@@ -291,7 +314,9 @@ async function collectOnce(
             candidateSha: p.headRefOid,
           };
         });
+        assert(mergeGroup.base_sha === i.baseSha || selection.value?.order?.providerOrderConfirmed, "CURRENT_QUEUE_SELECTION_UNAVAILABLE");
         return {
+          tree: commitMeta(await client.get(`${root}/commits/${mergeGroup.head_sha}`)).tree,
           kind: "MERGE_GROUP",
           sha: mergeGroup.head_sha,
           headSha: i.headSha,
@@ -302,6 +327,7 @@ async function collectOnce(
       });
     } else if (git.state === "AVAILABLE" && git.value.mergeBase === i.baseSha) {
       target = available({
+        tree: git.value.headTree,
         kind: "HEAD_CONTAINS_CURRENT_BASE",
         sha: i.headSha,
         headSha: i.headSha,
@@ -309,20 +335,24 @@ async function collectOnce(
       });
     } else {
       target = await client.observe(async () => {
-        assert(sha(i.mergeCommitSha), "TEST_MERGE_UNAVAILABLE");
         const ref = await client.get(`${root}/git/ref/pull/${pr}/merge`);
+        // The exact PR ref plus both ordered parents binds the synthetic
+        // commit even when REST no longer supplies merge_commit_sha.
+        const mergeSha = ref.object?.sha;
+        assert(sha(mergeSha), "TEST_MERGE_UNAVAILABLE");
         const m = commitMeta(
-          await client.get(`${root}/commits/${i.mergeCommitSha}`),
+          await client.get(`${root}/commits/${mergeSha}`),
         );
         assert(
-          ref.object?.sha === i.mergeCommitSha &&
-            m.sha === i.mergeCommitSha &&
+          (!i.mergeCommitSha || mergeSha === i.mergeCommitSha) &&
+            m.sha === mergeSha &&
             m.parents.length === 2 &&
             m.parents[0] === i.baseSha &&
             m.parents[1] === i.headSha,
           "TEST_MERGE_NOT_CURRENT",
         );
         return {
+          tree: m.tree,
           kind: "PR_TEST_MERGE",
           sha: m.sha,
           headSha: i.headSha,
@@ -332,7 +362,7 @@ async function collectOnce(
       });
     }
   }
-  const remote = await client.observe(async () => {
+  const remote = keep("remote") ? previous.remote : await client.observe(async () => {
     assert(
       repoName(i.headRepository) && Number.isSafeInteger(i.headRepositoryId),
       "HEAD_REPOSITORY_UNAVAILABLE",
@@ -350,7 +380,7 @@ async function collectOnce(
       confirmed: ref.object?.sha === i.headSha,
     };
   });
-  const checks = await client.observe(async () => {
+  const checks = keep("checks") ? previous.checks : await client.observe(async () => {
     const all = [];
     for (const s of [
       ...new Set([i.headSha, target.value?.sha].filter(Boolean)),
@@ -385,7 +415,7 @@ async function collectOnce(
       (a, b) => a.id - b.id,
     );
   });
-  const statuses = await client.observe(async () => {
+  const statuses = keep("statuses") ? previous.statuses : await client.observe(async () => {
     const all = [];
     for (const s of [
       ...new Set([i.headSha, target.value?.sha].filter(Boolean)),
@@ -403,20 +433,32 @@ async function collectOnce(
     }
     return all.sort((a, b) => a.id - b.id);
   });
-  const execution = await client.observe(async () => {
+  const execution = keep("execution") ? previous.execution : await client.observe(async () => {
     assert(target.state === "AVAILABLE", "TARGET_UNAVAILABLE");
     const runs = await client.list(
       `${root}/actions/runs?head_sha=${target.value.sha}`,
       "workflow_runs",
     );
-    assert(runs.length <= 20, "WORKFLOW_LIMIT");
     const all = [];
+    const blobs = new Map();
+    const relevantSuites = new Set((checks.value || []).filter(x => req.checks.some(rule => rule.name === x.name && (rule.appId === null || rule.appId === x.appId))).map(x => x.suiteId));
     for (const r of runs) {
+      if (Number.isSafeInteger(r.check_suite_id) && !relevantSuites.has(r.check_suite_id)) continue;
       assert(
         sha(r.head_sha) &&
           Number.isSafeInteger(r.id) &&
           Number.isSafeInteger(r.run_attempt),
       );
+      const path = r.path;
+      const blobKey = `${r.head_sha}:${path}`;
+      if (!blobs.has(blobKey)) blobs.set(blobKey, await client.observe(async () => {
+        assert(typeof path === "string" && /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path), "WORKFLOW_PATH_UNAVAILABLE");
+        const file = await client.get(`${root}/contents/${path}?ref=${r.head_sha}`);
+        assert(file.type === "file" && file.path === path && sha(file.sha), "WORKFLOW_BLOB_UNAVAILABLE");
+        const text = file.encoding === "base64" && typeof file.content === "string" ? Buffer.from(file.content, "base64").toString("utf8") : null;
+        const unpinnedUses = text == null ? null : [...text.matchAll(/^\s*(?:-\s*)?uses:\s*["']?([^\s"'#]+)/gm)].map(m => m[1]).filter(x => !x.startsWith("./") && !/@[a-f0-9]{40}$/.test(x) && !/@sha256:[a-f0-9]{64}$/.test(x));
+        return { sha: file.sha, path, commit: r.head_sha, trust: "GITHUB_API", advisories: unpinnedUses == null ? ["USES_PINNING_NOT_OBSERVED"] : unpinnedUses.length ? ["UNPINNED_USES_OBSERVED"] : [], unpinnedUses };
+      }));
       for (const j of await client.list(
         `${root}/actions/runs/${r.id}/attempts/${r.run_attempt}/jobs`,
         "jobs",
@@ -427,8 +469,15 @@ async function collectOnce(
         all.push({
           runId: r.id,
           workflowId: r.workflow_id,
+          workflowPath: r.path || null,
+          workflowBlob: blobs.get(blobKey),
+          event: r.event || null,
+          pullRequests: (r.pull_requests || []).map(p => ({ number: p.number, headSha: p.head?.sha || null, repositoryId: p.base?.repo?.id || null })),
+          headBranch: r.head_branch || null,
+          suiteId: r.check_suite_id || null,
           attempt: r.run_attempt,
           runSha: r.head_sha,
+          runStartedAt: r.run_started_at || null,
           // actor started the run; triggeringActor started the latest attempt.
           actor: account(r.actor),
           triggeringActor: account(r.triggering_actor),
@@ -451,7 +500,12 @@ async function collectOnce(
     }
     return all.sort((a, b) => a.jobId - b.jobId);
   });
-  const reviews = await client.observe(async () => {
+  // GitHub currently exposes thresholds and upload processing status, but no
+  // documented complete aggregate with exact producer/candidate provenance.
+  // This is a provider capability gap, never an invitation to parse a comment
+  // or treat a successful upload job as a coverage measurement.
+  const coverage = req.coverage.length ? unavailable("GITHUB_COVERAGE_BOUND_AGGREGATE_API_UNAVAILABLE") : available(null);
+  const reviews = keep("reviews") ? previous.reviews : await client.observe(async () => {
     const rows = await client.list(`${root}/pulls/${pr}/reviews`);
     assert(
       new Set(rows.map((r) => r.user?.login)).size <= 30,
@@ -493,7 +547,7 @@ async function collectOnce(
   });
   // Who and what GitHub records as having produced this change. One bounded
   // page; a longer branch is marked truncated rather than silently cut.
-  const actors = await client.observe(async () => {
+  const actors = keep("actors") ? previous.actors : await client.observe(async () => {
     const rows = await client.get(`${root}/pulls/${pr}/commits?per_page=100`);
     assert(Array.isArray(rows), "COMMIT_ACTORS_UNAVAILABLE");
     return {
@@ -509,7 +563,9 @@ async function collectOnce(
       })),
     };
   });
-  return {
+  const authority = keep("reviews") ? previous.authority : await require("./authority").collect(client, i);
+  const captured = {
+    authority,
     identity: i,
     rules,
     git,
@@ -518,9 +574,14 @@ async function collectOnce(
     checks,
     statuses,
     execution,
+    coverage,
     reviews,
     actors,
   };
+  const provenance = rules.executionProtections?.provenance || (keep("rules") && previous.executionPolicyProvenance);
+  if (provenance && rules.executionProtections?.state === "AVAILABLE" && require("./rules").relevantJobs(captured).length)
+    captured.executionPolicyProvenance = provenance;
+  return captured;
 }
 async function collect(client, repo, pr, options) {
   const startedAt = new Date().toISOString();
@@ -532,7 +593,7 @@ async function collect(client, repo, pr, options) {
     startedAt,
     observedAt: new Date().toISOString(),
     consistency:
-      hash(first) === hash(second)
+      hash(require("./bindings").fingerprints(first)) === hash(require("./bindings").fingerprints(second))
         ? "STABLE_OBSERVATION"
         : "CHANGED_DURING_COLLECTION",
   };

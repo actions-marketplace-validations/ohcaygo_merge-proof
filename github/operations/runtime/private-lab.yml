@@ -1,0 +1,78 @@
+# Copy to the protected private validation control repository after its first
+# manual acceptance. This file is intentionally not an active product workflow.
+name: Level 3 private differential lab
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 14 * * 0'
+permissions:
+  contents: read
+concurrency:
+  group: level3-private-lab
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'ohcaygo-merge-proof-validation-lab/merge-proof-lab-control' && github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: control
+          persist-credentials: false
+      - name: Validate immutable candidate pin
+        env:
+          CANDIDATE: ${{ vars.MP_SOURCE_COMMIT }}
+        run: '[[ "$CANDIDATE" =~ ^[a-f0-9]{40}$ ]]'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ohcaygo/merge-proof
+          ref: ${{ vars.MP_SOURCE_COMMIT }}
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.12.0'
+      - name: Regression, model and reconstruction corpus
+        working-directory: product
+        run: npm run test:github
+      - name: Disposable separate-UID broker acceptance
+        working-directory: product
+        run: |
+          node_bin="$(command -v node)"
+          # Diagnose checkout access as the disposable policy UID. Hosted runners
+          # can keep their home directory private even when source files are 644.
+          namei -l "$PWD/github/policy-broker.js"
+          sudo "$node_bin" -e 'process.setgid(65533); process.setuid(65533); try { require("node:fs").readFileSync(process.argv[1]); console.log("CHECKOUT_POLICY_MODULE_READABLE"); } catch (e) { console.log("CHECKOUT_POLICY_MODULE_UNAVAILABLE: " + e.code); }' "$PWD/github/policy-broker.js"
+          # Stage only committed source, owned by root, under a traversable path.
+          # Keep workload UIDs and every credential/socket assertion unchanged.
+          staged="$(mktemp -d /tmp/mp-lab-source.XXXXXX)"
+          trap 'sudo rm -rf "$staged"' EXIT
+          sudo chown root:root "$staged"
+          sudo chmod 755 "$staged"
+          git archive HEAD | sudo tar --no-same-owner -x -C "$staged"
+          cd "$staged"
+          sudo "$node_bin" github/operations/isolation-acceptance.js
+      - name: Observe owned provider fixtures
+        working-directory: product
+        env:
+          MP_LAB_APP_ID: ${{ vars.MP_LAB_APP_ID }}
+          MP_LAB_APP_PRIVATE_KEY: ${{ secrets.MP_LAB_APP_PRIVATE_KEY }}
+          MP_SOURCE_COMMIT: ${{ vars.MP_SOURCE_COMMIT }}
+        run: |
+          node -e 'const fs=require("fs"),path=require("path"),c=JSON.parse(fs.readFileSync("../control/lab.json"));c.output=path.resolve("../private-results");fs.writeFileSync("../lab-run.json",JSON.stringify(c),{mode:0o600});'
+          node github/lab/scheduled.js ../lab-run.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: private-provider-observations-${{ github.run_id }}
+          path: private-results/
+          retention-days: 30
+          if-no-files-found: error
+      - name: Signal private lab heartbeat
+        if: always()
+        env:
+          MP_LAB_HEALTHCHECK_URL: ${{ secrets.MP_LAB_HEALTHCHECK_URL }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          node product/github/operations/healthcheck.js

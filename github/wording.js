@@ -10,6 +10,51 @@
 // App already subscribes to, so a new proof follows without being asked.
 
 const GAPS = {
+  EXECUTION_PROTECTIONS_UNAVAILABLE: {
+    plain: "Applicable workflow execution protections could not be read.",
+    why: "Missing policy facts cannot establish that this evidence producer was eligible.",
+    doNext: "Restore authorized policy reads and refresh proof. Do not relax the policy to obtain a passing receipt.", reproof: "MANUAL",
+  },
+  EXECUTION_POLICY_CHANGED_AFTER_EVIDENCE: {
+    plain: "An applicable execution policy changed after this workflow started.",
+    why: "The current policy does not establish which restrictions applied to the recorded execution.",
+    doNext: "Collect a qualifying execution under the current policy.", reproof: "AUTOMATIC",
+  },
+  EXECUTION_ACTOR_DENIED: {
+    plain: "The bound workflow actor is excluded by an applicable actor allowlist.",
+    why: "The exact producer does not satisfy the required execution policy.",
+    doNext: "Collect qualifying execution from an eligible actor under the existing policy.", reproof: "AUTOMATIC",
+  },
+  MINIMUM_LINE_COVERAGE_NOT_MET: {
+    plain: "Bound aggregate line coverage is below the required minimum.",
+    why: "The qualifying measurement demonstrates an unmet required condition.",
+    doNext: "Satisfy the coverage requirement and collect current bound evidence.", reproof: "AUTOMATIC",
+  },
+  MAXIMUM_LINE_COVERAGE_DROP_EXCEEDED: {
+    plain: "Bound line coverage dropped more percentage points than the policy permits.",
+    why: "The candidate and default-branch aggregates demonstrate an unmet required condition.",
+    doNext: "Satisfy the coverage requirement and collect current bound evidence.", reproof: "AUTOMATIC",
+  },
+  CODE_COVERAGE_EVIDENCE_UNAVAILABLE: {
+    plain: "This branch requires code coverage thresholds; evidence bound to this exact candidate is unavailable.",
+    why: "The coverage rule and its thresholds are readable, but a generic green check does not establish GitHub Code Quality coverage for this candidate and baseline.",
+    doNext: "Inspect GitHub's coverage evaluation. Keep the coverage rule enabled; this receipt remains NOT_PROVEN until exact evidence is available.", reproof: "MANUAL",
+  },
+  EXECUTION_EVENT_DENIED: {
+    plain: "The recorded workflow event is excluded by an applicable execution-protection policy.",
+    why: "A successful run cannot substitute for current authority to run that workflow and event.",
+    doNext: "Use an event allowed by the existing execution policy and recollect its evidence.", reproof: "AUTOMATIC",
+  },
+  EXECUTION_ACTOR_POLICY_UNPROVEN: {
+    plain: "The workflow actor could not be bound to the applicable execution policy.",
+    why: "Team, role and App membership is not inferred from a successful run.",
+    doNext: "Inspect the actor policy in GitHub. Unobservable membership remains NOT_PROVEN; no permission changes are made.", reproof: "MANUAL",
+  },
+  INITIATING_HUMAN_UNAVAILABLE: {
+    plain: "The initiating human for this bot-authored change could not be established.",
+    why: "Approval independence cannot be proved by counting an unknown initiator as an independent human.",
+    doNext: "Retain the bot attribution and inspect the activity evidence. This authorization claim remains unproven.", reproof: "MANUAL",
+  },
   RULES_UNAVAILABLE: {
     plain: "We could not read what this repository requires before a merge.",
     why: "Merge Proof proves the requirements your repository already sets. Without them it has no requirements to check against, and it will not call that a pass.",
@@ -143,6 +188,12 @@ const GAPS = {
       "This change touches a protected boundary and your policy asks for extra human approval on those changes.",
     why: "You chose the stricter preset, which requires at least two current eligible approvals when a high-impact area is touched.",
     doNext: "Complete the required number of eligible approvals on the current version.",
+    reproof: "AUTOMATIC",
+  },
+  REQUIRED_CONDITION_FAILED: {
+    plain: "A required condition is demonstrably unsatisfied.",
+    why: "Current evidence records an unmet requirement for this candidate.",
+    doNext: "Resolve the recorded failure and collect fresh evidence.",
     reproof: "AUTOMATIC",
   },
   PROOF_COULD_NOT_COMPLETE: {

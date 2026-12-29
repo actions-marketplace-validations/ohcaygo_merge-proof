@@ -36,7 +36,7 @@ test('unresolvable records and recorded FAIL are visible without inventing verdi
   ] });
   assert.deepStrictEqual(model.counts, { VERIFIED: 1, NOT_PROVEN: 0, FAIL: 1, unresolvable: 1 });
   const html = renderHtml(model, options);
-  for (const value of ['UNRESOLVABLE', 'pr-head-unavailable', 'MISSING_REF', 'could not safely establish', 'Resolve missing history']) assert.ok(html.includes(value), value);
+  for (const value of ['UNRESOLVABLE', 'pr-head-unavailable', 'MISSING_REF', 'older records may use it for collection failure', 'Resolve the recorded failures or missing collection prerequisites']) assert.ok(html.includes(value), value);
 });
 
 test('full collector dataset retains distinct landed commits for a repeated PR number', () => {
@@ -92,6 +92,19 @@ setInterval(() => {}, 1000);\n`, { mode: 0o755 });
   assert.ok(fs.readFileSync(`${prefix}.pdf`, 'utf8').endsWith('%%EOF\n'));
 });
 
+test('export closes owned browser descendants that retain the error pipe', () => {
+  if (process.platform === 'win32') return;
+  const browser = path.join(dir, 'fixture-browser-descendants');
+  fs.writeFileSync(browser, `#!/usr/bin/env node\nconst fs = require('fs'), { spawn } = require('child_process');
+const output = process.argv.find((arg) => arg.startsWith('--print-to-pdf=')).slice(15);
+fs.writeFileSync(output, '%PDF-1.4\\n' + 'fixture '.repeat(30) + '\\n%%EOF\\n');
+spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: ['ignore', 'ignore', 'inherit'] });
+setInterval(() => {}, 1000);\n`, { mode: 0o755 });
+  const start = Date.now(), result = run([...args, '--chrome', browser]);
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(Date.now() - start < 6000, 'a descendant must not keep PDF delivery waiting');
+});
+
 test('CLI rejects malformed JSON, missing scope, unknown flags and input/output collision', () => {
   const bad = path.join(dir, 'bad.json');
   fs.writeFileSync(bad, '{');
@@ -105,7 +118,7 @@ test('CLI rejects malformed JSON, missing scope, unknown flags and input/output 
 });
 
 test('real analyzer CLI JSON flows to a report for all three verdicts', () => {
-  for (const [repo, expected] of [[h.cleanScenario(), 'VERIFIED'], [h.driftScenario(), 'NOT_PROVEN'], [dir, 'FAIL']]) {
+  for (const [repo, expected] of [[h.cleanScenario(), 'VERIFIED'], [h.driftScenario(), 'NOT_PROVEN'], [dir, 'NOT_PROVEN']]) {
     const collected = h.cli(repo, ['--base', 'main', '--head', 'feature', '--json']);
     assert.strictEqual(collected.status, 0, collected.stderr);
     const data = JSON.parse(collected.stdout);
@@ -118,7 +131,7 @@ test('real analyzer CLI JSON flows to a report for all three verdicts', () => {
     const html = fs.readFileSync(`${prefix}.html`, 'utf8');
     assert.ok(html.includes(`<strong>1</strong><span>${expected}</span>`));
     if (expected === 'VERIFIED') assert.ok(html.includes('Do nothing on the basis of these checks alone'));
-    if (expected === 'FAIL') assert.ok(html.includes('NOT_A_GIT_REPOSITORY'));
+    if (repo === dir) assert.ok(html.includes('NOT_A_GIT_REPOSITORY'));
   }
 });
 

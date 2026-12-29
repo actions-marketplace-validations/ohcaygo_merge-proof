@@ -21,6 +21,7 @@ function capture() {
       headRef: "feature",
       headRepository: "fixture/public",
       headRepositoryId: 1,
+      defaultBranch: "main",
       baseRef: "main",
       baseSha: B,
       branchProtected: true,
@@ -45,6 +46,7 @@ function capture() {
         },
       }),
       active: A([]),
+      executionProtections: A([]),
     },
     git: A({
       headSha: H,
@@ -56,6 +58,7 @@ function capture() {
       dates: { [H]: T, [B]: T },
     }),
     target: A({
+      tree: "e".repeat(40),
       kind: "HEAD_CONTAINS_CURRENT_BASE",
       sha: H,
       headSha: H,
@@ -87,8 +90,14 @@ function capture() {
       {
         runId: 20,
         workflowId: 30,
+        workflowPath: ".github/workflows/ci.yml",
+        workflowBlob: A({ sha: "f".repeat(40), path: ".github/workflows/ci.yml", commit: H, trust: "GITHUB_API" }),
+        event: "pull_request",
+        pullRequests: [{ number: 1, headSha: H, repositoryId: 1 }],
+        headBranch: "feature",
         attempt: 1,
         runSha: H,
+        runStartedAt: T,
         actor: { id: 1, login: "author", type: "User" },
         triggeringActor: { id: 1, login: "author", type: "User" },
         jobId: 40,
@@ -155,7 +164,7 @@ function fixtureFetch({
     calls.push({ path: p, method: init.method || "GET" });
     if (deny || p === failPath) return new Response("{}", { status: 403 });
     let v;
-    const info = { id: 1, full_name: "fixture/public", private: privateRepo };
+    const info = { id: 1, full_name: "fixture/public", private: privateRepo, default_branch: "main" };
     if (p === "/repos/fixture/public") v = info;
     else if (p === "/repos/fixture/public/pulls/1")
       v = {
@@ -200,7 +209,7 @@ function fixtureFetch({
       v = {
         sha: p.split("/").pop(),
         parents: [{ sha: base }, { sha: head }],
-        commit: { committer: { date: T }, message: "DO NOT STORE" },
+        commit: { tree: { sha: "e".repeat(40) }, committer: { date: T }, message: "DO NOT STORE" },
       };
     else if (p.endsWith("/git/ref/heads/feature"))
       v = { object: { sha: head } };
@@ -225,7 +234,9 @@ function fixtureFetch({
           },
         ],
       };
+    else if (p.endsWith("/actions/policies")) v = {total_count: 0, policies: []};
     else if (p.endsWith("/statuses")) v = [];
+    else if (p.includes("/contents/.github/workflows/")) v = { type: "file", path: p.split("/contents/")[1], sha: "f".repeat(40) };
     else if (p.endsWith("/actions/runs"))
       v = {
         total_count: 1,
@@ -233,8 +244,13 @@ function fixtureFetch({
           {
             id: 20,
             workflow_id: 30,
+            path: ".github/workflows/ci.yml",
+            event: "pull_request",
+            pull_requests: [{ number: 1, head: { sha: head }, base: { repo: { id: 1 } } }],
+            head_branch: "feature",
             run_attempt: 1,
             head_sha: head,
+            run_started_at: T,
             status: "completed",
             conclusion: "success",
             actor: { id: 1, login: "author", type: "User" },

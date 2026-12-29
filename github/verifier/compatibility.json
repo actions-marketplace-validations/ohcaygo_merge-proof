@@ -1,0 +1,50 @@
+{
+  "5b1daaa9818525a1c2eff8ac230a1066b75eaf89e6242f672985f0f55c3c6ed4": {
+    "engine": "v2",
+    "policies": [
+      "github-exact-state-v2",
+      "github-exact-state-v3"
+    ],
+    "version": "0.2.0"
+  },
+  "8e312a187783522fb5f9286920c77474003bd8581672b56df17bd6b273a0a43c": {
+    "engine": "v3",
+    "policies": [
+      "github-exact-state-v2",
+      "github-exact-state-v3"
+    ],
+    "version": "0.2.0"
+  },
+  "bd1d7b8d5cf6e92c61a112a94bf3b0146ca69d8b26834186673f7548474fa145": {
+    "engine": "v4",
+    "policies": [
+      "github-exact-state-v2",
+      "github-exact-state-v3"
+    ],
+    "version": "0.2.0"
+  },
+  "bb5a1ce10ed2592ac4ab6db9b0c846a6691d6023bf6261f88b5707a681fbfc25": {
+    "engine": "v5",
+    "policies": [
+      "github-exact-state-v2",
+      "github-exact-state-v3"
+    ],
+    "version": "0.2.0"
+  },
+  "197b30e84416c5d5153d4822b0c13499fd659d45aaa3bb574e208155cd8109a7": {
+    "engine": "v6",
+    "policies": [
+      "github-exact-state-v2",
+      "github-exact-state-v3"
+    ],
+    "version": "0.2.0"
+  },
+  "b770fe7f5dac86730095e768e4c3c4b4e1856eae909b3757acfc756069e47b76": {
+    "engine": "v7",
+    "policies": [
+      "github-exact-state-v2",
+      "github-exact-state-v3"
+    ],
+    "version": "0.2.0"
+  }
+}

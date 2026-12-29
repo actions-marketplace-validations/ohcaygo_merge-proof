@@ -36,6 +36,7 @@ test('lost session and OAuth error stay on recoverable branded trial; explicit d
   const h=harness(search,async()=>({ok:false,json:async()=>({error:'LOGIN_REQUIRED'})}));await h.settle();
   a.equal(h.get('welcome').hidden,false);a.equal(h.get('connected').hidden,true);a.equal(h.location.href,'original');
   a.match(h.get('status').textContent,/Connect GitHub|GitHub connection was canceled/);
+  a.doesNotMatch(h.get('status').textContent,/session expired|Connect GitHub again|two-factor authentication/);
  }
  const h=harness();await h.settle();await h.get('logout').onclick();
  a.equal(h.calls.at(-1).url,'/proof/logout');a.equal(h.calls.at(-1).init.method,'POST');a.equal(h.location.href,'/proof/');
@@ -72,4 +73,40 @@ test('expired or denied repository lookup gives an actionable state without a po
   a.equal(h.get('repositoryChoice').hidden,true);a.equal(h.get('repository').options.length,0);a.equal(h.get('workspace').hidden,true);
   a.match(h.get('status').textContent,error==='LOGIN_REQUIRED'?/Connect GitHub again/:/authorization could not be verified/);
  }
+});
+test('companion return selects only currently authorized installation and repository; never auto-consents',async()=>{
+ for(const repository of ['4','999']) {
+  const h=harness('?view=account&installation=3&repository='+repository,async url=>({ok:true,json:async()=>url.endsWith('installations')?{installations:[{id:2,account:'first'},{id:3,account:'second'}]}:url.includes('repositories?')?{repositories:[{id:4,name:'second/one'},{id:5,name:'second/two'}]}:{error:'TEST_STOP_AFTER_AUTHORIZED_SELECTION'}}));
+  await h.settle();a.equal(h.get('installation').value,3);
+  a.equal(h.calls.some(c=>c.url.includes('account?installation=3&repository=4')),repository==='4');
+  a.ok(h.calls.every(c=>!c.init.method));a.equal(h.location.href,'original');
+ }
+});
+
+test('reading schedules no refresh; explicit refresh keeps workspace visible, scroll and selections while showing new state',async()=>{
+ const intervals=[],scrolls=[];let resolveRefresh,delay=false,observation='First observation';
+ const h=harness('?view=account',async url=>{
+  if(url.includes('account?')&&delay)await new Promise(r=>resolveRefresh=r);
+  const data=url.endsWith('installations')?{installations:[{id:2,account:'fixture'}]}:
+   url.includes('repositories?')?{repositories:[{id:3,name:'fixture/a'},{id:4,name:'fixture/b'}]}:
+   url.includes('account?')?{usage:{notice:'Trial active',activeDevelopers:[],automationAllowed:true},pulls:[{number:1,title:'One'},{number:2,title:'Two'}],automation:{message:observation},inbox:[],merges:{records:[],total:0,completeness:'Complete'}}:{};
+  return {ok:true,json:async()=>data};
+ },{setInterval(fn,ms){intervals.push({fn,ms});},window:{scrollX:0,scrollY:850,scrollTo(x,y){scrolls.push([x,y]);}}});
+ await h.settle();h.get('repository').value='3';await h.get('repository').onchange();await h.settle();
+ a.equal(h.get('workspace').hidden,false);a.equal(intervals.length,0);
+ h.get('pull').value='2';h.get('preset').value='unsaved-choice';
+ const focus=h.get('refresh');h.context.document.activeElement=focus;
+ let hidden=h.get('workspace').hidden;const visibility=[];
+ Object.defineProperty(h.get('workspace'),'hidden',{get:()=>hidden,set:v=>{visibility.push(v);hidden=v;}});
+ const initialCalls=h.calls.length;delay=true;observation='New background observation';
+ const refresh=h.get('refresh').onclick();await h.settle();
+ a.equal(hidden,false);a.equal(h.get('monitoring').textContent,'First observation');
+ a.equal(h.get('installation').value,2);a.equal(h.get('repository').value,'3');
+ resolveRefresh();await refresh;
+ a.equal(h.get('monitoring').textContent,'New background observation');
+ a.ok(visibility.every(v=>v===false));a.deepEqual(scrolls,[[0,850]]);
+ a.equal(h.get('pull').value,'2');a.equal(h.get('preset').value,'unsaved-choice');
+ a.equal(h.context.document.activeElement,focus);a.equal(h.get('connected').hidden,false);
+ a.equal(h.location.href,'original');a.equal(h.calls.length,initialCalls+1);
+ a.ok(h.calls.every(c=>!c.init.method));
 });

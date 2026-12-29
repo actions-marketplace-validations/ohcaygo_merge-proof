@@ -110,8 +110,16 @@ The collector projects REST responses to Git metadata, rule parameters, paths,
 SHA/ref identities, IDs, states and timestamps. GitHub compare responses may
 include patch text in transit; patches are discarded immediately and are not
 stored, rendered, logged or sent to a model. Review bodies, commit messages and
-check output text are discarded. No repository tree is cloned or customer code
-executed by this layer. The local verifier still uses only local Git reads.
+check output text are discarded. This API projection is separate from hosted
+Git reconstruction: when configured, reconstruction creates a private partial
+bare mirror and retains exact Git objects and receipt refs for replay. A bare
+mirror is not a checked-out working tree, but it is retained source material;
+Git may obtain reachable blobs as needed. Customer code is not executed or sent
+to an AI provider. Uninstalling revokes access and stops collection; it does not
+automatically delete retained objects, archives or backups. There is no
+customer-selectable deletion deadline in the current implementation. See
+[`AUTHORIZATION-DATA-HANDLING.md`](../docs/current-truth/AUTHORIZATION-DATA-HANDLING.md).
+The local verifier still uses only local Git reads.
 
 Two complete bounded observations must match. This detects observed races; the
 GitHub API is not an atomic snapshot and cannot guarantee future merge state.
@@ -164,6 +172,21 @@ remains advisory; base movement without overlap can still produce VERIFIED when
 the other exact-state evidence is sufficient. Existing protected categories and
 ignore behavior remain unchanged locally. Hosted metadata does not load customer
 ignore files. Additional repository-specific boundary configuration is not added.
+
+## Level 3 hosted evidence policy
+
+Merge Proof records GitHub-reported candidate identity, checks, approvals and applicable
+repository policy for one exact observed state. A receipt is **VERIFIED** only when
+available current evidence sufficiently satisfies the implemented requirements for that
+scope. **NOT_PROVEN** means a required claim is missing, ambiguous, unsupported or
+unavailable from GitHub; it is not a finding that the code is bad. **FAIL** means
+sufficiently bound evidence demonstrated that a required condition was unmet.
+
+A receipt records a point-in-time GitHub observation, not an atomic GitHub merge
+decision or a guarantee about a future merge. When GitHub supplies the required
+identities for a landing, the durable merge record can bind the pre-merge receipt to
+landed content and retain it as a portable record. When those identities or provider
+reads are unavailable, the corresponding claim remains unavailable or NOT_PROVEN.
 
 ## Merge assurance: the required gate, and the policy behind it
 
@@ -285,7 +308,7 @@ consumption.
 
 Pro is US$29/month per distinct human GitHub ID observed opening covered PRs or pushing covered commits. Bots, configured service identities and inactive organization members are excluded. One account shares its trial and billing across installations. Initial count uses the preceding 30 days of observed covered activity; subsequent counts use the subscription month. Billing owners review the count before checkout. Withheld billing data is not a zero count. Quantity increases require confirmation; changes take effect at renewal without proration.
 
-The current offer has no proof-credit package, five-proof trial, 50-proof allowance or top-ups. Historical accounting remains preserved; it is not a current sales allowance. Same-head refresh and reinstall do not restart the seven-calendar-day trial. Checkout redirects do not establish payment or entitlement.
+The current offer has no proof-credit package, five-proof trial, 50-proof allowance or top-ups. Historical accounting remains preserved; it is not a current sales allowance. Same-head refresh and reinstall do not restart the 7-day trial. Checkout redirects do not establish payment or entitlement.
 
 ## Receipt, freshness and history
 
